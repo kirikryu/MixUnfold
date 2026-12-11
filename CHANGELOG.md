@@ -4,6 +4,35 @@
 版本历史自 v1.6.2 起（更早无记录）；每个版本的完整改动见
 [GitHub Releases](https://github.com/kirikryu/MixUnfold/releases)。
 
+## [1.9.9] - 2026-12-11
+
+- 修复：开启「无字模式」后，比网格宽的小部件（例如 3 列布局下的 3×2 日历）被系统直接从布局里移除；之后进入编辑模式点「设置」，弹窗一闪就关。现在无字模式也按 MixUnfold 设置的列数显示。升级前已被移除的小部件不会自动恢复，需要重新添加。
+
+<details>
+<summary>实现细节与验证记录</summary>
+
+- 修复：**无字模式网格失配**（钩子 3c/22）。根因：无字模式会把桌面的网格
+  provider 换成 `LauncherCellCountCompatNoWord`（继承 Resource，不在钩子
+  2/3/3b 覆盖的 Device 族内），缓存列数回到原厂 4，而钩子 9 的实时列数仍
+  是设置值——
+  - 切换时布局库被迁移成 `launcher4x6.db`，小部件跨度按 4 列重算并写回
+    （3×2 → 4×2），实际 3 列的桌面放不下，原厂落位逻辑直接
+    `deleteItemFromDatabase`；
+  - 编辑菜单的布局下拉只有 4×6 / 5×6 / 4×7，与当前 3×6 对不上，原厂回退到
+    第 0 项并触发一次进程内重载（`forceReload` → `showMenu(false)`），
+    桌面进程并未崩溃。
+- 新增：钩子 3c 接管 `LauncherCellCountCompatNoWord` 的
+  `getCellCountXDef/Max/Min`（行数保持原厂 6–7）；钩子 22 对
+  `getScreenCellsSizeOptions` 去重（上下界同值后原厂列表前两项相同）；
+  纯逻辑 `GridOptions` + `GridOptionsTest` 14 项断言，`run-tests.sh` 编译
+  列表加入 `GridOptions`。根因与原厂调用链见 DESIGN.md §19
+- 验证：根因与修复均经真机实时日志确认（cetus，HyperOS V816.0.8.0 / 桌面
+  4.39.12.6887，1.9.9 debug 覆盖安装）：切换无字模式不再迁移布局库、
+  没有小部件被删，编辑模式的「设置」弹窗正常停留；对照时间线见
+  DESIGN.md §19
+
+</details>
+
 ## [1.9.8] - 2026-12-03
 
 - 新增「上下留白均衡」：如果觉得桌面图标偏上，可以开启这项设置，让图标区上下留白更均匀。不改行距和网格，默认关闭。开启后点「重启系统桌面」。

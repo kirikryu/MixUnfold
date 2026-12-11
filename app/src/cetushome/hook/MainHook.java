@@ -46,6 +46,12 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *     live from the display the launcher is on right now.
  *  2. LauncherCellCountCompatDevice.shouldUseDeviceValue: force true.
  *  3. Column getters: live single column count (settings-driven).
+ *  3c. Same for no-word mode: 无字模式 swaps the grid provider for
+ *      LauncherCellCountCompatNoWord (a Resource subclass, outside the
+ *      Device family 2/3/3b cover), so the cached grid went back to stock
+ *      4 columns while hook 9 kept answering with the configured count —
+ *      the layout DB was migrated to a 4-column grid and widgets too wide
+ *      for the live grid were deleted from it. Pin its column getters too.
  *  4. setWorkspaceCellPadding: tunable bezel while unfolded; DeviceProfile
  *     receives B/2 so cellWidth = (pageW - B) / columns.
  *  5. CellLayout alternating alignment: even pages pad B on the left, odd
@@ -133,6 +139,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *      decision — see DESIGN.md §18: the global-getter variant leaked into
  *      all-apps/folders, and the scoped TitleTextView.onMeasure variant
  *      lost the fixup across fold/rotate rebind cycles.)
+ *  22. ScreenUtils.getScreenCellsSizeOptions: drop repeated layouts. With
+ *      3c pinning both column bounds, stock's no-word list emits the same
+ *      "N x Ymin" twice; both grid pickers use this list as-is.
  *
  * A second target is hooked in its own process (com.android.systemui):
  * S1. NotificationShadeWindowControllerImpl.adjustScreenOrientation after —
@@ -724,6 +733,33 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 3b ok: subclass column getters");
         } catch (Throwable t) {
             log("hook 3b FAILED: " + t);
+        }
+
+        // 3c. no-word mode's grid provider (see class doc, item 3c).
+        // Entering 无字模式 replaces the compat instance with
+        // LauncherCellCountCompatNoWord — a Resource subclass, not a
+        // Device one — so hooks 2/3/3b did not apply to it: the cached
+        // grid (DB name, span recalculation, picker bounds) fell back to
+        // stock 4 columns while hook 9 kept reporting the configured
+        // count. The three X getters are declared right on that class;
+        // row counts stay stock. Own block: a launcher without no-word
+        // mode only loses this log line.
+        try {
+            final Class<?> gridNoWord = XposedHelpers.findClass(
+                    "com.miui.home.launcher.compat.LauncherCellCountCompatNoWord", lpp.classLoader);
+            XC_MethodHook columnsHook3 = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                    loadCfg((Context) param.args[0]);
+                    param.setResult(cfgColumns);
+                }
+            };
+            for (String name : new String[]{"getCellCountXDef", "getCellCountXMax", "getCellCountXMin"}) {
+                XposedHelpers.findAndHookMethod(gridNoWord, name, Context.class, columnsHook3);
+            }
+            log("hook 3c ok: no-word column getters");
+        } catch (Throwable t) {
+            log("hook 3c FAILED: " + t);
         }
 
         // 4. tunable bezel while unfolded (DeviceProfile gets B/2)
@@ -1321,6 +1357,39 @@ public class MainHook implements IXposedHookLoadPackage {
             log("hook 19 ok: MIUIWidgetReplaceHandler.canReplace fit");
         } catch (Throwable t) {
             log("hook 19 FAILED: " + t);
+        }
+
+        // 22. grid picker list: drop repeated layouts (see class doc,
+        // item 22). getScreenCellsSizeOptions is the single source both
+        // pickers read — the edit-mode spinner and the system-settings
+        // launcher page — and both use it for entries and values alike.
+        try {
+            final Class<?> screenUtilsCls = XposedHelpers.findClass(
+                    "com.miui.home.launcher.ScreenUtils", lpp.classLoader);
+            XposedHelpers.findAndHookMethod(screenUtilsCls, "getScreenCellsSizeOptions",
+                    Context.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            try {
+                                Object result = param.getResult();
+                                if (!(result instanceof ArrayList)) {
+                                    return;
+                                }
+                                @SuppressWarnings("unchecked")
+                                ArrayList<CharSequence> options = (ArrayList<CharSequence>) result;
+                                ArrayList<CharSequence> distinct = GridOptions.distinct(options);
+                                if (distinct != options) {
+                                    param.setResult(distinct);
+                                    log("grid options: " + options + " -> " + distinct);
+                                }
+                            } catch (Throwable t) {
+                                log("grid options hook failed: " + t);
+                            }
+                        }
+                    });
+            log("hook 22 ok: getScreenCellsSizeOptions distinct");
+        } catch (Throwable t) {
+            log("hook 22 FAILED: " + t);
         }
 
         log("init complete");

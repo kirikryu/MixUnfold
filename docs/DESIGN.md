@@ -30,6 +30,10 @@
 - **网格钉死**：两个设备类的 `getCellCountXDef/Max/Min` 均返回常量 4，
   且 `SharedPreferences` 初始化时会写回，因此仅改默认值无效，
   必须 Min/Max/Def（或其上游入口）一起接管
+- **无字模式另有一套 provider**：`Utilities.isNoWordModel()` 时
+  `LauncherCellCountCompat.getInstance()` 换成
+  `LauncherCellCountCompatNoWord`（继承 Resource，不在 Device 族内），
+  Def/Min/Max 为 4/5/4、行数 6–7，需单独接管（钩子 3c，见第 19 节）
 - **旋转排除**：`DeviceConfig.updateRotate` 硬编码
   `sRotatable = isInFoldDeviceLargeScreen(ctx) && !Build.DEVICE.equals("cetus")`
 - **页内边距**：`CellLayout` 仅有 `mCellPaddingLeft`（无右内边距、无居中），
@@ -47,6 +51,7 @@
 | 1b | `DeviceConfig.isRotatable` | before | 消费点实时重判折叠态：按桌面当前所在屏的 `smallestScreenWidthDp`（内屏 ≈654dp、外屏 ≈393dp，阈值 600），MIUI 自家 `isInFoldDeviceLargeScreen(实时上下文)` 作后备 |
 | 2 | `LauncherCellCountCompatDevice.shouldUseDeviceValue` | replace→true | 绕过密度/主题门槛，保证设备值生效 |
 | 3 | 基类 `getCellCountXDef/Max/Min` + Fold/Cetus 子类 `…FromDevice` | replace→统一列数 | 桌面列数（配置键 `cetus_home_columns`，私有 prefs，见第 15 节） |
+| 3c | `LauncherCellCountCompatNoWord.getCellCountXDef/Max/Min` | before→统一列数 | 无字模式（1.9.9）：无字模式换用的 provider 不在 Device 族内，此前漏接管，缓存列数回到原厂 4、与钩子 9 的实时列数失配（小部件被删、编辑菜单「设置」闪关）；行数保持原厂。根因见第 19 节 |
 | 4 | `DeviceConfig.setWorkspaceCellPadding` | after | 展开态 `sWorkspaceCellPaddingSide = B/2`（B 为外侧边距，竖/横独立键） |
 | 5 | `CellLayout.onScreenOrientationChanged/onScreenSizeChanged` | after | 偶数页 `paddingLeft = B`、奇数页 `= 0`（反向对齐，模数随横屏页数）；仅展开态生效 |
 | 6/7 | `CellScreen.createCellScreen/onScreenSizeChanged/onScreenOrientationChanged` | after | 页宽刷新：竖持 `屏宽/2`、横持三页模式 `屏宽/3`（原生仅在创建时赋值一次） |
@@ -63,6 +68,7 @@
 | 18 | `MIUIWidgetCompat.createItemInfo(Launcher, Bundle)` | after | MIUI 小部件添加路径 span 归一：选择器 bundle 的 span 按**原厂网格**标注，原生仅在 `getCellCountX()==getCellCountXMin()` 时（"最窄网格，选择器尺寸可信"）用 bundle 原值覆盖——模块把 Min 钉到设置列数使该门恒真，4 列标注的 spanX=4 进入 3 列网格被 `Workspace.acceptDrop`（:1320）直接拒绝（"添加不了"）。钳制返回对象的 `spanX`，覆盖选择器拖出 / 预备 / 替换全部三个调用方（§14 根因三） |
 | 19 | `MIUIWidgetReplaceHandler.canReplace(Bundle, MIUIWidgetBasicInfo)` | before | 更换小部件路径的同一标注错配、且早一重门：`canReplace`（:15-20）要求**旧部件运行时 spanX ≥ 新部件 bundle 标注 spanX**——收窄网格下旧部件显示宽为钳制后的 3、bundle 仍标 4，`3>=4` 恒假 → `replaceWidget abort`（:72-74，在移除旧部件之前返回）→ 更换无声无息不生效（4 列 4≥4 恒过；列数 <4 均触发）。仅当标注 spanX 超出当前列数时按 `WidgetSpan.fitSpanX` 折算后重判，Y 比较与不超界情形完全走原厂语义（§14 根因四） |
 | 20 | `CellLayout.setCellPaddingTop(int)` | before | 上下留白均衡（开关 `cetus_home_vpad_opt`，默认关）：在唯一写入口改参数，实时解 `T_bal = (T0 + 格高 + 手势条上边距 − 图标内容高 − 图标上内边距)/2 + 视觉偏置`，使「状态栏→首行图标」距离 =「末行文字→页面指示器」距离后按屏再加视觉偏置（内屏 8dp / 外屏 14dp，图标块视觉重心偏上，光学居中低于几何居中，机主真机 A/B 观感选定）；横屏竖屏各自求解（原厂各态都偏上，竖屏明显、横屏轻微），分屏与快捷呼叫网格回厂，`mCellHeight<=0`（构造器早期路径）回厂，任何读取失败回厂。根因与推导见 §18 |
+| 22 | `ScreenUtils.getScreenCellsSizeOptions` | after | 布局选项去重（1.9.9）：3c 把列的上下界钉成同一值后，原厂无字模式的选项列表 `{Xmin×Ymin, Xmax×Ymin, Xmin×Ymax}` 前两项相同；保持首次出现顺序，无重复时原样返回原对象（纯逻辑 `GridOptions`，§19） |
 
 表中钩子 4/5/6/7/8/11/12/14/15/16 的方向/模式判定统一经 `modeCtx()`
 取**实时桌面 Activity** 的 configuration（Activity 尚未创建的进程启动早期
@@ -1300,3 +1306,120 @@ onMultiWindowModeChanged` 三条刷新路径全经 `updateCellPaddingTopNotQuick
   `LauncherIconSizeProvider`/`LauncherThemeCompat` 与原厂同链。
 - 若未来桌面版本新增 `setCellPaddingTop` 的独立写入口或拆掉汇点，均衡会
   静默失效（开关无效而非崩溃），按本节重新定位写入口。
+
+## 19. 无字模式网格失配的根因与修正（钩子 3c/22，1.9.9）
+
+**症状**（机主 2026-12-11 实时日志复现；桌面 `RELEASE-4.39.12.6887-01231503`
++ MixUnfold 1.9.8，默认 3 列）：从有字切到无字模式后，(1) 桌上 3×2 的日历
+小部件当场消失；(2) 双指进入编辑模式后点底部「设置」，弹窗一闪即关。桌面
+进程全程未崩溃（PID 不变，`am_crash` / `AndroidRuntime` 无记录）——所谓
+"闪退"其实是一次进程内重载。两个现象是同一个失配的两条触发路径：
+
+```
+09:35:36.797 E Launcher.CellCount: new compat:…LauncherCellCountCompatNoWord
+09:35:36.797 I NoWordSettingHelper: checkNoWordSettings = true
+09:35:36.844 I Launcher.DeviceConfig: find optimal db launcher3x6.db
+09:35:36.844 I Launcher.DeviceConfig: Migrate db launcher3x6.db to launcher4x6.db
+09:35:37.014 W Launcher.Model: loadAppWidget, id=201, provider=…calendar.widget.NearEventAppWidget, widgetId=27
+09:35:37.016 D Launcher.Model: updateItemInDatabase, item=LauncherAppWidgetInfo, id=201, … cellX=0, cellY=0, spanX=4, spanY=2
+09:35:38.490 D Launcher.Model: deleteItemFromDatabase, item=LauncherAppWidgetInfo, id=201, … spanX=4, spanY=2
+09:35:52.042 E LauncherMenu: getSelectedCellType: no cell type selected!
+09:35:52.174 D Launcher.DropTargetBar: … isMenuVisible=true
+09:35:52.219 I NoWordSettingHelper: checkNoWordSettings = true   ← 弹窗内网格回调触发的重载
+09:35:52.628 D Launcher.DropTargetBar: … isMenuVisible=false
+```
+
+**原厂机制**（jadx 行号）：
+
+- **按模式换网格 provider**：`LauncherCellCountCompat.getInstance()`
+  （LauncherCellCountCompat.java:15-53）在 `Utilities.isNoWordModel()` 时把
+  实例换成 `LauncherCellCountCompatNoWord`——继承
+  `LauncherCellCountCompatResource`，**不在 Device 族里**。切换由设置项的
+  ContentObserver（Launcher.java:3800-3823）触发
+  `onScreenCellsChanged → forceReload → reloadDeviceConfig(true) →
+  DeviceConfig.Init`（:1092-1117），同一进程内完成。
+- **缓存列数取自 provider**：`Init` 每次都经 `loadCellConfigFromController`
+  （DeviceConfig.java:393-397、494-501）把 provider 的 Def/Min/Max 拷进
+  `sCellCountXDef/Min/Max`，随后 `loadCellsCountConfig`（:1237-1249）读取
+  **按模式分键**的偏好（`pref_key_cell_x_no_word` / `pref_key_cell_y_no_word`，
+  :1324-1330）并钳到 [Min, Max]。NoWord 的 X 范围是 4/5/4、Y 是 6/7/7
+  （LauncherCellCountCompatNoWord.java:20-71）；有字模式下折叠设备经
+  Device 族固定为 6 行（LauncherCellCountCompatDeviceFold.java:24-36）。
+- **布局库按网格命名，且只留一份**：`calcGridSize`（DeviceConfig.java:1206-1222）
+  用缓存的 X×Y 拼出 `launcher3x6.db` 这类库名；目标库不存在时
+  `tryToMigrateDefaultDatabase`（:1565-1586）从最接近的旧网格库整库拷贝并置
+  `sNeedRecalculateWidgetSpan`，随后 `removeInvalidateDatabase`（:1645-1663）
+  **删掉目录里其它网格的 `.db`**——切回有字时再反向迁移一次。
+- **迁移会重算小部件跨度并写回**：`loadAppWidget`（LauncherModel.java:1759-1761、
+  1874-1881）在 `needRecalculateWidgetSpan` 时把跨度改写成 provider 信息里的
+  值，后者由 `getWidgetSpanX`（DeviceConfig.java:1502-1504）按**缓存的**
+  `sCellCountX` 钳制；`updateItemInDatabase` 落库。
+- **落位判定用的是另一个列数**：绑定到桌面时 `Workspace.findEmptyCell`
+  （Workspace.java:2059-2069）先过 `isInvalidateCellPosition`
+  （DeviceConfig.java:1550-1552），其 `getCellCountX()` 是实时 getter；跨度
+  超出即判无处可放，`findPosValidateCellInfo`（Launcher.java:7073-7085）
+  直接 `deleteItemFromDatabase`。
+- **编辑菜单的布局下拉会"自动选择"**：`ScreenUtils.getScreenCellsSizeOptions`
+  （ScreenUtils.java:212-234）在无字模式下固定给出
+  `{Xmin×Ymin, Xmax×Ymin, Xmin×Ymax}`；`LauncherMenu.initCellSetting`
+  （LauncherMenu.java:199-212）在弹窗 inflate 时就建好下拉并
+  `setSelection(getSelectedCellType())`；`getSelectedCellType`（:283-297）
+  找不到与当前网格一致的项时报 `no cell type selected!` 并回退到第 0 项。
+  折叠设备上 `onShow`（:320-336）会把这一行藏掉，但回调照样送达，且监听器
+  （:67-84）只判断 `LauncherMenu.isShown()`：解析出的网格 ≠ 当前网格就
+  `setScreenCells` + 无条件 `onScreenCellsChanged()`——即一次 `forceReload`，
+  末尾的 `showMenu(false)` 把弹窗关掉。
+
+**根因**：模块只在 Device 族的 provider 上接管列数（钩子 2/3/3b），实时
+getter（钩子 9）却不分模式恒返回设置列数。无字模式下 provider 换成 NoWord，
+缓存列数回到原厂 4，于是出现两个不一致的列数：
+
+- 库与跨度按 4 列算（`launcher4x6.db`；日历被改写为 4×2 并写回），实际桌面
+  仍是 3 列，4 宽无处可放 → 日历条目被删。这与第 14 节的情形不同：第 14 节
+  是条目越界后不显示、库行完好；这里是**原厂迁移把跨度改宽后自己删了行**，
+  钩子 17 救不回来——它在 `ItemInfo.load` 之后的内存钳制先执行（3 列本就
+  放得下，无操作），其后的 appwidget 装载路径才重算成 4 并落库。
+- 菜单选项是 `4×6 / 5×6 / 4×7`，当前网格是 `3×6`，对不上 → 回退第 0 项
+  `4×6` ≠ `3×6` → 重载并关窗。
+
+**修正**：
+
+- **钩子 3c**：`LauncherCellCountCompatNoWord` 自己声明的
+  `getCellCountXDef/Max/Min(Context)` before → 设置列数，与钩子 3/3b 同一回
+  调。行数不动（原厂无字模式 6–7 可选）。无字模式与有字模式的缓存列数
+  因此一致，行数相同时库名相同（本机两个模式当前都是 6 行，即
+  `launcher3x6.db`），不再发生迁移与跨度重算；菜单选项里出现与当前网格一致
+  的项，回调在 `iArr == 当前网格` 处直接返回。类缺失（无无字模式的旧桌面）
+  只打 `hook 3c FAILED`，不影响其余钩子。
+- **钩子 22**：X 的上下界被钉成同一个值后，原厂无字模式的选项列表前两项
+  相同（`3×6, 3×6, 3×7`），而编辑菜单与系统设置的桌面页
+  （MiuiHomeSettings.java:475-491）都把这份列表原样用作条目和取值。
+  `ScreenUtils.getScreenCellsSizeOptions(Context)` after 去重，保持首次出现
+  顺序；无重复时原样返回原对象。纯逻辑见 `GridOptions`（`GridOptionsTest`
+  14 项断言）。
+
+**升级时的状态**（代码推断，未真机验证）：有字模式下升级——当前库即
+`launcher3x6.db`，切到无字不再迁移。停在无字模式的设备升级后首次加载，
+目标库 `launcher3x6.db` 已被原厂删除，会从 `launcher4x6.db` 拷贝迁移一次，
+跨度按 3 列重算（上限 3，不触发删除）。**已被删除的小部件条目无法由模块
+恢复，需手动重新添加。**
+
+**验证**：根因与修复均由真机实时日志确认（cetus，HyperOS V816.0.8.0 /
+桌面 `RELEASE-4.39.12.6887-01231503` / 1.9.9 debug 覆盖安装，2026-12-11）：
+
+- 有字 → 无字：`new compat:…LauncherCellCountCompatNoWord` 之后**没有**
+  `Migrate db`、没有跨度重算、没有 `deleteItemFromDatabase`；钩子 17 在无字
+  模式下照常生效（`widget-fit: spanX 4->3 … type=19 id=124`，与有字模式
+  同一条）。
+- 无字模式下打开编辑菜单：`grid options: [3x6, 3x6, 3x7] -> [3x6, 3x7]`，
+  不再出现 `no cell type selected!`，弹窗显示期间没有重载，保持到用户切回
+  有字模式。
+- 无字 → 有字：同样无迁移、无删除。全程桌面 PID 不变，无 `am_crash`。
+
+（修复前的时间线见本节开头。）
+"升级时的状态"一段的场景（停在无字模式时升级）未做真机验证，仍为代码推断。
+
+**同类风险（未处理，TODO）**：`LauncherCellCountCompatElderlyManMode`（极简
+模式）直接继承 `LauncherCellCount`，同样不在钩子 2/3/3b 覆盖内，且行列走
+`loadCellsCountConfig` 的老年模式分支（DeviceConfig.java:1240-1243）。cetus
+上该模式是否可达、设置列数 ≠ 3 时是否出现同类失配，均未验证。
