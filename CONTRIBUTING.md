@@ -5,10 +5,7 @@
 
 ## 反馈问题
 
-- 提 Issue：[github.com/kirikryu/MixUnfold/issues](https://github.com/kirikryu/MixUnfold/issues)，
-  或酷安联系 [@桐间洛露](http://www.coolapk.com/u/2802773)
-- 请附：模块版本、LSPosed 版本、系统版本（HyperOS/MIUI 完整版本号）、
-  系统桌面版本号、`adb logcat -d | grep CetusHomeHook` 完整输出、复现步骤
+反馈入口、复现信息和日志收集方法见 [README 的反馈说明](README.md#反馈)。
 
 ## 开发环境
 
@@ -30,7 +27,7 @@ AJ=/path/to/platforms/android-35/android.jar \
 
 ```bash
 ./build.sh              # debug 签名，产物默认输出 releases/MixUnfold.apk
-adb install -r releases/MixUnfold.apk
+adb install -r --no-incremental releases/MixUnfold.apk
 ```
 
 流程：`javac`（源码 + `app/stubs/` 的 Xposed stub）→ `d8` → `aapt2 link`
@@ -40,7 +37,8 @@ adb install -r releases/MixUnfold.apk
 
 - **本地构建默认使用 Android 标准 debug 签名**（`~/.android/debug.keystore`，
   缺失时自动生成；可用 `DEBUG_STORE_FILE` 等变量切换为自定义 keystore）。
-  **debug 构建不得当作官方版分发**；与官方版签名不同，不能互相覆盖安装。
+  **debug 构建不得当作官方版分发**。两者签名不同，换装前请看 FAQ 的
+  [覆盖安装条件](docs/faq.md#覆盖安装升级的条件)。
 - **本地 release 构建**（维护者自用）：`./build.sh --release`。密码优先从
   macOS Keychain 读取：
 
