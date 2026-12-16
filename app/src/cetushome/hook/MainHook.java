@@ -1964,6 +1964,137 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /**
+     * E6 — embedded pre-launch rotation vs the user rotation lock (1.9.10).
+     * On-device evidence (2026-12-11, cetus, cover display, rotation lock
+     * on, phone held landscape): opening an article page in 今日校园 laid
+     * the fresh activity out at 2640x880 (rotation 90) for ~0.2-0.4 s and
+     * then snapped it back to portrait 880x2640, both entering and leaving
+     * the page; 直播吧 / WeChat / Douyin / Alipay did not. The display
+     * rotation itself never changed (no DisplayRotation "rotation changed"
+     * log): this is the ROM's fixed-rotation-transform pre-launch, not a
+     * real rotation.
+     *
+     * Chain (decompiled services.jar + miui-embedding-window.jar):
+     *   DisplayContent.handleTopActivityLaunchingInDifferentOrientation
+     *   -> rotationForActivityInDifferentOrientation
+     *   -> ActivityRecord.getEmbeddedOrientation() answers SENSOR(4) for
+     *      embedding-rule packages (今日校园 has TaskFragments; WeChat
+     *      fails the dynamic rule)
+     *   -> DisplayRotation.rotationForOrientation(4, current) resolves
+     *      against the live sensor even with mUserRotationMode LOCKED
+     *   -> the new activity is laid out landscape, then
+     *      continueUpdateOrientationForDiffOrienLaunchingApp evaluates the
+     *      real record orientation (UNSPECIFIED + lock -> current
+     *      portrait), finds no change and clears the transform after the
+     *      landscape frame was drawn — the visible flash.
+     *
+     * Hook point: rotationForActivityInDifferentOrientation — the single
+     * choke point all four trigger sites call (handleTopActivityLaunching,
+     * rotateInDifferentOrientationIfNeeded, ActivityRecord onResume,
+     * PinnedTaskController). The first implementation hooked the tiny
+     * ActivityRecord.getEmbeddedOrientation() wrapper and never fired on
+     * device (2026-12-11, post-reboot log had the E6 registration but no
+     * rewrite): the wrapper is small enough to be inlined into this
+     * caller by AOT, so the entry hook is bypassed.
+     *
+     * Fix: when the active display's rotation is locked, suppress the
+     * pre-rotation (-1 = none) unless the page itself asks for landscape
+     * (manifest or runtime request — the display rotates for those, so
+     * the pre-layout is meaningful). The display cannot rotate under the
+     * lock, so any other pre-rotation can only produce a frame that is
+     * undone right after draw. No stock state is written; gates mirror
+     * E1/E2 (switch, camera, exclusions). The cover display is
+     * deliberately included: it is the reported screen.
+     */
+    private static void hookEmbeddedPreLaunch(XC_LoadPackage.LoadPackageParam lpp) {
+        final Class<?> actRecCls;
+        final Class<?> dcCls;
+        try {
+            actRecCls = XposedHelpers.findClass(
+                    "com.android.server.wm.ActivityRecord", lpp.classLoader);
+            dcCls = XposedHelpers.findClass(
+                    "com.android.server.wm.DisplayContent", lpp.classLoader);
+        } catch (Throwable t) {
+            log("E6 unavailable (ActivityRecord/DisplayContent): " + t);
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(dcCls,
+                    "rotationForActivityInDifferentOrientation",
+                    actRecCls, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                            try {
+                                int rotation = (Integer) param.getResult();
+                                if (rotation < 0) {
+                                    return; // stock already declined
+                                }
+                                Object r = param.args[0];
+                                String pkg = r == null ? null : pkgOf(r);
+                                if (pkg == null) {
+                                    return;
+                                }
+                                if (!freeRotOn()) {
+                                    return; // d
+                                }
+                                if (CAMERA_PKGS.contains(pkg)
+                                        || cfgExclude.contains(pkg)) {
+                                    return; // c/e — stock answer stands
+                                }
+                                boolean landscapeAsk;
+                                try {
+                                    // MIUI keeps both the manifest answer and
+                                    // the runtime request as separate fields
+                                    int origin = (Integer) XposedHelpers.getObjectField(
+                                            r, "mOriginScreenOrientation");
+                                    int originReq = (Integer) XposedHelpers.getObjectField(
+                                            r, "mOriginRequestOrientation");
+                                    landscapeAsk = OrientationPolicy.isFixedLandscape(origin)
+                                            || OrientationPolicy.isFixedLandscape(originReq);
+                                } catch (Throwable t) {
+                                    return; // unknown orientation facts: stock
+                                }
+                                int userMode = userRotationMode(r);
+                                if (userMode < 0) {
+                                    return; // cannot read the lock: stock
+                                }
+                                int answer = OrientationPolicy.embeddedPreLaunchRotation(
+                                        rotation, userMode == 1, landscapeAsk);
+                                if (answer != rotation) {
+                                    param.setResult(answer);
+                                    logRewrite("E6", pkg);
+                                }
+                            } catch (Throwable t) {
+                                // any failure keeps the stock pre-rotation
+                            }
+                        }
+                    });
+            log("hook E6 ok: pre-launch rotation honors the user lock");
+        } catch (Throwable t) {
+            log("hook E6 FAILED: " + t);
+        }
+    }
+
+    /** Active display user-rotation mode (0 free / 1 locked), or -1 when
+     *  the facts cannot be reflected. DisplayRotation.getUserRotationMode()
+     *  returns the mode of the screen currently in use. */
+    private static int userRotationMode(Object r) {
+        try {
+            Object dc = XposedHelpers.callMethod(r, "getDisplayContent");
+            if (dc == null) {
+                return -1;
+            }
+            Object dr = XposedHelpers.callMethod(dc, "getDisplayRotation");
+            if (dr == null) {
+                return -1;
+            }
+            return (Integer) XposedHelpers.callMethod(dr, "getUserRotationMode");
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
      * E2/E3 — read-point portrait-pin mask (1.9.2). On-device evidence
      * (2026-11-22): the engine's write path only neutralizes
      * construction-time (manifest-declared) orientations — Settings'
@@ -2272,6 +2403,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void hookSystemServer(XC_LoadPackage.LoadPackageParam lpp) {
         if (hookEngineMode(lpp)) {
             hookEmbeddingRotation(lpp);
+            hookEmbeddedPreLaunch(lpp);
             hookReadPointMask(lpp);
             hookAppearanceMemo(lpp);
             hookBootRotationRestore(lpp);

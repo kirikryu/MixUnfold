@@ -4,6 +4,47 @@
 版本历史自 v1.6.2 起（更早无记录）；每个版本的完整改动见
 [GitHub Releases](https://github.com/kirikryu/MixUnfold/releases)。
 
+## [1.9.10] - 2026-12-11
+
+- 修复：外屏开着旋转锁、手机横着拿时，打开某些应用页面（例如今日校园的文章页）会先闪一下横屏再变回竖屏。
+
+<details>
+<summary>实现细节与验证记录</summary>
+
+- 修复：**嵌入应用预摆放方向与旋转锁冲突**（钩子 E6）。真机日志
+  （2026-12-11，cetus，外屏，旋转锁开，手机横持）显示：打开今日校园
+  文章页时，新页面被按 2640×880（旋转 90°）摆放约 0.2–0.4 秒，随后
+  被拉回 880×2640；返回首页同样。**显示本身从未旋转**（无
+  `DisplayRotation: rotation changed` 日志），所以不是真实旋转动画，
+  而是 ROM 的固定旋转预摆放（fixed-rotation-transform）：
+  `DisplayContent.handleTopActivityLaunchingInDifferentOrientation`
+  → `rotationForActivityInDifferentOrientation` →
+  `ActivityRecord.getEmbeddedOrientation()` 对嵌入规则命中的应用返回
+  `SENSOR(4)` → `DisplayRotation.rotationForOrientation(4, …)` 无视用户
+  旋转锁、按实时传感器给出横屏角度 → 页面先按横屏排版；随后真实记录
+  方向（`UNSPECIFIED` + 锁）解析回当前竖屏，预摆放被清除，已画出的
+  横屏帧即为闪动。
+- 修复方式：hook `DisplayContent.rotationForActivityInDifferentOrientation`
+  ——所有预摆放触发点（启动、`onResume`、`rotateInDifferentOrientation`、
+  `PinnedTaskController`）的唯一汇合处。活动屏旋转锁生效、页面清单与
+  运行期请求都不是固定横屏时，返回 -1（不预摆放）：锁定时显示不可能
+  旋转，预摆放只会产生一帧随即被撤销的横屏。固定横屏页面保留原答案。
+  不写任何原厂状态；总开关、相机、排除清单门控与 E1/E2 一致；外屏
+  包含在内（正是问题所在屏）。
+- 实现教训：第一版 hook 的是 `ActivityRecord.getEmbeddedOrientation()`
+  （该 ROM 全 jar 仅一处读者），设备重启后注册成功却从未命中——方法
+  过小，已被 AOT 内联进调用者。改挂决策总入口后真机命中。
+- 验证：根因经真机日志与反编译（services.jar / miui-embedding-window.jar）
+  双重确认；对照轮次中直播吧、微信、抖音、支付宝均未复现（它们的动态
+  嵌入规则不命中）。修复后真机复测（2026-12-11，外屏锁竖屏、横持）：
+  反复进出今日校园文章页不再闪横屏，日志出现
+  `E6 diag: pre-rotate … 1` 与 `E6: … -> follow system`；同轮 E4
+  （1.9.5 旋转卡顿修复）仍正常命中，无回归。
+- 纯逻辑：`OrientationPolicy.embeddedPreLaunchRotation` /
+  `isFixedLandscape`，`OrientationPolicyTest` 新增 7 项断言。
+
+</details>
+
 ## [1.9.9] - 2026-12-11
 
 - 修复：开启「无字模式」后，比网格宽的小部件（例如 3 列布局下的 3×2 日历）被系统直接从布局里移除；之后进入编辑模式点「设置」，弹窗一闪就关。现在无字模式也按 MixUnfold 设置的列数显示。升级前已被移除的小部件不会自动恢复，需要重新添加。

@@ -20,9 +20,12 @@ final class OrientationPolicy {
     // android.content.pm.ActivityInfo screenOrientation values (int
     // constants kept local: the class is not linkable in JVM tests)
     static final int UNSPECIFIED = -1;
+    static final int LANDSCAPE = 0;
     static final int PORTRAIT = 1;
     static final int NOSENSOR = 5;
+    static final int SENSOR_LANDSCAPE = 6;
     static final int SENSOR_PORTRAIT = 7;
+    static final int REVERSE_LANDSCAPE = 8;
     static final int REVERSE_PORTRAIT = 9;
 
     /** True when a requested orientation pins the display portrait. */
@@ -55,6 +58,33 @@ final class OrientationPolicy {
         }
         int activeMode = autoRotate != 0 ? 0 : 1;
         return savedMode != activeMode || savedRotation != activeRotation;
+    }
+
+    static boolean isFixedLandscape(int orientation) {
+        return orientation == LANDSCAPE || orientation == SENSOR_LANDSCAPE
+                || orientation == REVERSE_LANDSCAPE;
+    }
+
+    /** Pre-launch rotation decision for a launching activity (E6). MIUI's
+     *  DisplayContent.rotationForActivityInDifferentOrientation lets a new
+     *  activity be laid out for a rotation other than the display's
+     *  (fixed-rotation-transform pre-layout). It computes that rotation
+     *  from ActivityRecord.getEmbeddedOrientation(), which answers SENSOR
+     *  for embedding-rule packages; DisplayRotation.rotationForOrientation
+     *  resolves SENSOR against the live sensor even while the user rotation
+     *  lock is on — but the display itself then honors the lock, so the
+     *  pre-laid landscape frame is un-done right after the first draw (the
+     *  one-frame landscape flash reported on the cover screen). With the
+     *  lock on the display cannot rotate, so any pre-rotation is pointless
+     *  unless the page itself asks for landscape (manifest or runtime
+     *  request — the display rotates for those, pre-layout stays useful).
+     *  Returns -1 ("no pre-rotation") to suppress the transform. */
+    static int embeddedPreLaunchRotation(int rotation, boolean rotationLocked,
+                                         boolean landscapeAsk) {
+        if (rotation < 0 || !rotationLocked || landscapeAsk) {
+            return rotation;
+        }
+        return UNSPECIFIED;
     }
 
     private OrientationPolicy() {

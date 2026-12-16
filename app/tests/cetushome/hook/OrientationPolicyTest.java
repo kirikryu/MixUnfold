@@ -87,6 +87,26 @@ public final class OrientationPolicyTest {
         check("invalid positive saved angle is ignored",
                 false, OrientationPolicy.needsBootRestore(1, 4, 1, 0));
 
+        // --- E6: pre-launch rotation answer vs the user rotation lock -----
+        check("locked + no landscape ask -> no pre-rotation", -1,
+                OrientationPolicy.embeddedPreLaunchRotation(1, true, false));
+        check("locked + landscape ask -> keep pre-rotation",
+                1, OrientationPolicy.embeddedPreLaunchRotation(1, true, true));
+        check("unlocked -> keep pre-rotation",
+                1, OrientationPolicy.embeddedPreLaunchRotation(1, false, false));
+        check("stock declined (-1) stays declined",
+                -1, OrientationPolicy.embeddedPreLaunchRotation(-1, true, false));
+        check("locked + no ask drops reverse-landscape too", -1,
+                OrientationPolicy.embeddedPreLaunchRotation(3, true, false));
+        check("fixed landscape family is 0/6/8",
+                true, OrientationPolicy.isFixedLandscape(0)
+                        && OrientationPolicy.isFixedLandscape(6)
+                        && OrientationPolicy.isFixedLandscape(8));
+        check("portrait family is not fixed landscape",
+                false, OrientationPolicy.isFixedLandscape(1)
+                        || OrientationPolicy.isFixedLandscape(7)
+                        || OrientationPolicy.isFixedLandscape(-1));
+
         if (failures > 0) {
             System.out.println(failures + " FAILURE(S)");
             System.exit(1);

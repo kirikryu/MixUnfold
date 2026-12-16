@@ -82,10 +82,11 @@
 （`cetushome.rotationunlock.RESTART`），保留作手动/调试重启入口；控制
 面板的「重启系统桌面」走固定命令的 su 路径（见第 15 节），不发送该广播。
 
-第三目标进程 `system_server`：**引擎模式（E0+E1+E2/E3+E4，见第 11 节）**
+第三目标进程 `system_server`：**引擎模式（E0+E1+E2/E3+E4+E6，见第 11 节）**
 ——点亮休眠的 MIUI 折叠横屏引擎并桥接排除清单（E0）与平行窗口旋转
-（E1），读点竖屏钉掩码（E2/E3），以及状态栏外观取样备忘（E4，旋转卡顿
-根因见第 11 节末）；第 10 节的 W1–W5 为引擎不可用时的回退实现（当前 ROM
+（E1），读点竖屏钉掩码（E2/E3），状态栏外观取样备忘（E4，旋转卡顿
+根因见第 11 节末），以及嵌入应用预摆放方向与旋转锁的冲突修复（E6，
+1.9.10）；第 10 节的 W1–W5 为引擎不可用时的回退实现（当前 ROM
 已验证引擎可用，未注册）。
 
 另一目标进程 `com.android.systemui`（锁屏旋转解锁，根因与风险见第 9 节）：
@@ -533,6 +534,50 @@ PACKAGE_REPLACED 刷新路径）后重启；"系统框架"作用域在 LSPosed �
     开机（避免系统提前应用外屏设置）。首次解锁后不碰控制中心，核对外屏
     模式；展开确认内屏仍自动旋转。外屏关机再展开开机做反向验证。记录
     `E5 reapplied ...`（仅不一致时产生）与 `dumpsys window`。
+- **E6（嵌入应用预摆放方向与旋转锁，1.9.10）——外屏锁定后页面闪横屏**。
+  机主报告（2026-12-11）：外屏旋转锁开、手机横拿时，打开今日校园文章页
+  会先闪一下横屏再回竖屏，返回首页同样；直播吧/微信/抖音/支付宝不复现。
+  真机采集（本机 `dumpsys` 轮询 0.3 s + `logcat`）证据链：
+  - 页面被按 `2640×880`（`w978dp h282dp land`，窗口
+    `windowConfiguration.rotation=ROTATION_90`）摆放约 0.2–0.4 s，随后
+    回到 `880×2640`（`w340dp h963dp port`）；**显示旋转全程为 0**，
+    无 `DisplayRotation: rotation changed` 日志——不是真实旋转；
+  - 对照同一页面在旋转锁**关**时打开：首帧即完整竖屏；解锁时显示按
+    传感器真实转到 1，属于正常行为；
+  - 机型内嵌规则差异：今日校园的记录带 TaskFragment（`isEmbedded=true`），
+    走 MIUI 动态嵌入规则；微信等自适配平行窗口应用动态判定恒 false。
+  反编译根因（services.jar + miui-embedding-window.jar）：
+  `DisplayContent.handleTopActivityLaunchingInDifferentOrientation`
+  （固定旋转变换预摆放，`ENABLE_FIXED_ROTATION_TRANSFORM`）→
+  `rotationForActivityInDifferentOrientation` →
+  `ActivityRecord.getEmbeddedOrientation()` 对嵌入规则命中的应用返回
+  `SENSOR(4)` → `DisplayRotation.rotationForOrientation(4, …)` 的
+  SENSOR 分支**不看 `mUserRotationMode`**、按实时传感器给出横屏角度 →
+  `setFixedRotationLaunchingApp` 先按横屏排版；随后
+  `continueUpdateOrientationForDiffOrienLaunchingApp` 用真实记录方向
+  （`UNSPECIFIED` + 锁）求值，显示仍为竖屏 → 清除变换，已绘制的横屏帧
+  就是闪动。
+  - **修复**：hook `DisplayContent.rotationForActivityInDifferentOrientation`
+    —— 四个触发点（`handleTopActivityLaunchingInDifferentOrientation`、
+    `rotateInDifferentOrientationIfNeeded`、`ActivityRecord` onResume、
+    `PinnedTaskController`）的唯一汇合处。活动屏
+    `DisplayRotation.getUserRotationMode()==LOCKED`、页面清单与运行期请求
+    （`mOriginScreenOrientation` / `mOriginRequestOrientation`）都不是固定
+    横屏时，把返回值改为 -1（不预摆放）：锁定时显示不可能旋转，预摆放
+    只会产生一帧随即被撤销的横屏。清单/运行期固定横屏（0/6/8）保留原
+    答案——显示会为其旋转，预摆放仍有效。
+  - **实现教训**：第一版 hook 的是 `ActivityRecord.getEmbeddedOrientation()`
+    （全 jar 仅一处读者）。设备重启后 E6 注册成功但从未命中——该方法过小，
+    已被 AOT 内联进调用者，入口 hook 收不到调用。改挂上述决策总入口后，
+    真机日志依次出现 `E6 diag: pre-rotate … 1` 与
+    `E6: … -> follow system`，闪动消失。
+  - 不写原厂状态；门控与 E1/E2 一致（总开关/相机/排除清单）；外屏
+    刻意包含（问题所在屏）。纯逻辑
+    `OrientationPolicy.embeddedPreLaunchRotation/isFixedLandscape`，
+    `OrientationPolicyTest` 覆盖锁定/自由、横屏请求、拒绝直通。
+    真机验收（2026-12-11，cetus，外屏锁竖屏、横持）：反复进出今日校园
+    文章页不再闪横屏，`E6` 命中 3 次；同轮 E4 仍正常命中（1.9.5 的
+    旋转卡顿修复未受影响）。解锁后预摆放走原厂路径，行为不变。
 - **总开关语义**：关 → `isEnabled()` 恢复 false → 引擎休眠、全机原厂
   （允许表文件残留但引擎不读，无行为影响）。
 - **已知限制（排除清单变更需重启才完美应用，机主标记待修）**：引擎在
